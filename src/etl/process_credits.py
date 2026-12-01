@@ -4,8 +4,63 @@ Procesamiento unificado de licencias y créditos de GitHub
 import pandas as pd
 from pathlib import Path
 from datetime import datetime
+from math import isfinite
 from typing import Tuple, Optional, IO, Union
 from loguru import logger
+
+
+def _prepare_actions_usage(df: pd.DataFrame):
+    columns = ['date', 'sku', 'quantity', 'gross_amount', 'net_amount']
+    missing = set(columns) - set(df.columns)
+    if missing:
+        raise ValueError(f"El CSV de GitHub Actions debe incluir: {', '.join(sorted(missing))}")
+
+    dates = pd.to_datetime(df['date'], errors='coerce')
+    if dates.isna().any():
+        raise ValueError("El CSV de GitHub Actions contiene fechas vacías o inválidas")
+    dates = dates.dt.normalize()
+    skus = ['actions_linux', 'actions_windows']
+    normalized_sku = df['sku'].astype(str).str.strip().str.lower()
+    selected_columns = columns + (['username'] if 'username' in df.columns else [])
+    actions = df.loc[normalized_sku.isin(skus), selected_columns].copy()
+    actions['date'] = dates.loc[actions.index]
+    actions['sku'] = normalized_sku.loc[actions.index]
+
+    if 'unit_type' in df.columns:
+        units = df.loc[actions.index, 'unit_type'].astype(str).str.strip().str.lower()
+        if not units.eq('minutes').all():
+            raise ValueError("El CSV de GitHub Actions contiene unidades distintas de minutes")
+
+    for column in columns[2:]:
+        values = pd.to_numeric(actions[column], errors='coerce')
+        if values.isna().any() or not values.map(isfinite).all():
+            raise ValueError(f"El CSV de GitHub Actions contiene valores inválidos en {column}")
+        actions[column] = values
+
+    return dates, actions
+
+
+def aggregate_actions_usage(df: pd.DataFrame) -> pd.DataFrame:
+    """Agregar minutos y costes de Actions por fecha y sistema operativo."""
+    dates, actions = _prepare_actions_usage(df)
+    skus = ['actions_linux', 'actions_windows']
+    index = pd.MultiIndex.from_product(
+        [dates.drop_duplicates().sort_values(), skus], names=['date', 'sku']
+    )
+    result = actions.groupby(['date', 'sku'])[['quantity', 'gross_amount', 'net_amount']].sum().reindex(index, fill_value=0).reset_index()
+    result['date'] = result['date'].dt.strftime('%Y-%m-%d')
+    return result
+
+
+def aggregate_actions_usage_by_user(df: pd.DataFrame) -> pd.DataFrame:
+    """Agregar minutos y consumo neto por SKU y usuario."""
+    if 'username' not in df.columns:
+        raise ValueError("El CSV de GitHub Actions debe incluir la columna username para el detalle por usuario")
+    _, actions = _prepare_actions_usage(df)
+    actions['username'] = actions['username'].astype('string').str.strip().replace('', pd.NA)
+    result = actions.groupby(['sku', 'username'], dropna=False, as_index=False)[['quantity', 'net_amount']].sum()
+    result['username'] = result['username'].fillna('(Sin usuario)')
+    return result.sort_values(['sku', 'net_amount', 'username'], ascending=[True, False, True]).reset_index(drop=True)
 
 
 def extract_alias_from_email(email: str) -> str:
@@ -88,12 +143,21 @@ def calculate_effective_creditos_usados(df_credits: pd.DataFrame) -> pd.Series:
     return aic_gross_amount.where(~is_ai_credits, quantity * 0.01)
 
 
-def apply_budget_increases(df_users: pd.DataFrame, budget_file: Union[str, IO[bytes]]) -> pd.DataFrame:
-    df_budget = pd.read_excel(budget_file)
+def normalize_budget_columns(df_budget: pd.DataFrame) -> pd.DataFrame:
+    df_budget = df_budget.copy()
     df_budget.columns = df_budget.columns.astype(str).str.strip().str.lower()
+    if 'user_login' in df_budget.columns:
+        if 'user' in df_budget.columns:
+            raise ValueError("El Excel de budget contiene ambas columnas: user y user_login")
+        df_budget = df_budget.rename(columns={'user_login': 'user'})
+    return df_budget
+
+
+def apply_budget_increases(df_users: pd.DataFrame, budget_file: Union[str, IO[bytes]]) -> pd.DataFrame:
+    df_budget = normalize_budget_columns(pd.read_excel(budget_file))
     required = {'user', 'credits available current month'}
     if not required.issubset(df_budget.columns):
-        raise ValueError(f"El Excel de aumentos debe incluir: {', '.join(sorted(required))}")
+        raise ValueError("El Excel de aumentos debe incluir: user_login (o user), credits available current month")
 
     df_budget = df_budget[['user', 'credits available current month']].copy()
     df_budget = df_budget[
@@ -119,14 +183,20 @@ def apply_budget_increases(df_users: pd.DataFrame, budget_file: Union[str, IO[by
 
 
 def build_consumption_comparison(df_csv: pd.DataFrame, df_budget: pd.DataFrame, tolerance: float = 0.01) -> pd.DataFrame:
-    """Contrastar créditos usados ($) del CSV de billing con la columna 'Credits Used' del Excel de budget."""
+    """Contrastar créditos usados ($) del CSV de billing con los créditos usados del Excel de budget."""
     if 'username' not in df_csv.columns:
         raise ValueError("El CSV debe contener una columna 'username'")
 
-    df_budget = df_budget.copy()
-    df_budget.columns = df_budget.columns.astype(str).str.strip().str.lower()
+    df_budget = normalize_budget_columns(df_budget)
+    if 'credits used current month' in df_budget.columns:
+        if 'credits used' in df_budget.columns:
+            raise ValueError("El Excel de budget contiene ambas columnas: credits used y credits used current month")
+        df_budget = df_budget.rename(columns={'credits used current month': 'credits used'})
     if not {'user', 'credits used'}.issubset(df_budget.columns):
-        raise ValueError("El Excel de budget debe incluir las columnas: User y Credits Used")
+        raise ValueError(
+            "El Excel de budget debe incluir: user_login (o user) y "
+            "credits used current month (o credits used)"
+        )
 
     df_csv = df_csv.copy()
     df_csv['cdalias'] = df_csv['username'].apply(extract_alias_from_username)

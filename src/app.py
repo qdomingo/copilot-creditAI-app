@@ -15,6 +15,8 @@ if str(root_dir) not in sys.path:
 
 from src.utils.logger import setup_logger
 from src.etl.process_credits import (
+    aggregate_actions_usage,
+    aggregate_actions_usage_by_user,
     calculate_creditos_base,
     process_licenses_and_credits,
     build_consumption_comparison
@@ -340,7 +342,7 @@ def main():
         budget_file = st.file_uploader(
             "Subir Excel de budget real (opcional)",
             type=['xlsx', 'xls'],
-            help="Columnas: User y Credits Available Current Month (créditos; 100 créditos = 1 $)",
+            help="Columnas: user_login (o User) y Credits Available Current Month (créditos; 100 créditos = 1 $)",
             key="budget_uploader"
         )
         
@@ -378,7 +380,7 @@ def main():
                 )
     
     # Main content
-    tabs = st.tabs(["📊 Dashboard", "👥 Usuarios", "📈 Reportes", "🧩 Detalle de usuario"])
+    tabs = st.tabs(["📊 Dashboard", "👥 Usuarios", "📈 Reportes", "🧩 Detalle de usuario", "⚙️ GitHub Actions"])
     
     # Tab 1: Dashboard
     with tabs[0]:
@@ -660,8 +662,9 @@ def main():
                     st.error(f"❌ {e}")
                 else:
                     st.caption(
-                        "Relación por alias (User del budget, ej. edomingo_indra → edomingo). "
-                        "'Credits Used' del budget convertido a $ (100 créditos = 1 $). Tolerancia: 0.01 $."
+                        "Relación por alias (user_login o User del budget, ej. edomingo_indra → edomingo). "
+                        "'Credits Used Current Month' o 'Credits Used' del budget convertido a $ "
+                        "(100 créditos = 1 $). Tolerancia: 0.01 $."
                     )
                     col1, col2, col3 = st.columns(3)
                     col1.metric("👥 Usuarios en CSV", len(df_comparison))
@@ -965,6 +968,134 @@ def main():
                         mime="text/csv"
                     )
     
+    with tabs[4]:
+        st.subheader("⚙️ GitHub Actions")
+        actions_file = st.file_uploader(
+            "Subir CSV de consumo de GitHub Actions",
+            type=['csv'],
+            help="Informe de consumo general con date, sku, quantity, gross_amount y net_amount.",
+            key="actions_uploader"
+        )
+        if actions_file is None:
+            st.info("📁 Sube un CSV de consumo para consultar GitHub Actions.")
+        else:
+            try:
+                with st.spinner("Procesando consumo de GitHub Actions..."):
+                    actions_file.seek(0)
+                    df_actions_raw = pd.read_csv(actions_file, low_memory=False)
+                    df_actions = aggregate_actions_usage(df_actions_raw)
+            except (ValueError, UnicodeError, pd.errors.ParserError) as e:
+                st.error(f"❌ Error al procesar el CSV de GitHub Actions: {e}")
+            else:
+                if df_actions.empty:
+                    st.info("El CSV no contiene fechas para mostrar.")
+                else:
+                    totals = df_actions.groupby('sku')[['quantity', 'gross_amount', 'net_amount']].sum()
+                    linux, windows = st.columns(2)
+                    linux.metric("Minutos Actions Linux", f"{totals.loc['actions_linux', 'quantity']:,.2f}")
+                    windows.metric("Minutos Actions Windows", f"{totals.loc['actions_windows', 'quantity']:,.2f}")
+                    linux.metric("Consumo ($) Actions Linux", f"{totals.loc['actions_linux', 'net_amount']:,.4f}")
+                    windows.metric("Consumo ($) Actions Windows", f"{totals.loc['actions_windows', 'net_amount']:,.4f}")
+                    total_rows = totals.reset_index()
+                    total_rows.insert(0, 'date', 'Total')
+                    column_names = {
+                        'date': 'Fecha',
+                        'sku': 'Acción',
+                        'quantity': 'Minutos',
+                        'gross_amount': 'Gross Amount ($)',
+                        'net_amount': 'Net Amount ($)',
+                    }
+                    column_config = {name: st.column_config.Column(width=200) for name in column_names.values()}
+                    st.caption("Totales por sistema, seguidos del agregado diario; los SKU sin consumo se muestran con 0.")
+                    st.dataframe(
+                        total_rows.rename(columns=column_names).style.set_properties(**{'font-weight': 'bold'}),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config=column_config,
+                        height=120
+                    )
+                    st.dataframe(
+                        df_actions.rename(columns=column_names),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config=column_config,
+                        height=350
+                    )
+                    try:
+                        df_actions_users = aggregate_actions_usage_by_user(df_actions_raw)
+                    except ValueError as e:
+                        st.warning(f"⚠️ No se puede mostrar el consumo por usuario: {e}")
+                    else:
+                        st.markdown("#### Consumo por usuario")
+                        st.caption("Ordenado por consumo neto de mayor a menor; los registros sin usuario se agrupan como «(Sin usuario)».")
+                        linux_users, windows_users = st.columns(2)
+                        for column, sku, title in (
+                            (linux_users, 'actions_linux', 'Actions Linux'),
+                            (windows_users, 'actions_windows', 'Actions Windows'),
+                        ):
+                            with column:
+                                st.markdown(f"##### {title}")
+                                user_filter = st.text_input(
+                                    f"Filtrar usuario {title}",
+                                    key=f"actions_filter_{sku}"
+                                ).strip()
+                                users = df_actions_users[df_actions_users['sku'] == sku][
+                                    ['username', 'quantity', 'net_amount']
+                                ].rename(columns={
+                                    'username': 'Usuario',
+                                    'quantity': 'Minutos',
+                                    'net_amount': 'Net Amount ($)',
+                                })
+                                if users.empty:
+                                    st.info("No hay consumo registrado.")
+                                elif user_filter:
+                                    users = users[users['Usuario'].str.contains(
+                                        user_filter, case=False, na=False, regex=False
+                                    )]
+                                    if users.empty:
+                                        st.info("No se encontraron usuarios con ese filtro.")
+                                st.dataframe(users, use_container_width=True, hide_index=True)
+
+                        st.markdown("#### Detalle de consumo por usuario")
+                        if 'repository' not in df_actions_raw.columns:
+                            st.warning("⚠️ El CSV debe incluir la columna repository para mostrar el detalle.")
+                        else:
+                            query = st.text_input(
+                                "🔍 Buscar usuario de GitHub Actions",
+                                key="actions_user_search"
+                            ).strip()
+                            if not query:
+                                st.info("Introduce un usuario para consultar sus interacciones de Actions Linux y Windows.")
+                            else:
+                                sku = df_actions_raw['sku'].astype(str).str.strip().str.lower()
+                                actions_detail = df_actions_raw[sku.isin(['actions_linux', 'actions_windows'])].copy()
+                                usernames = actions_detail['username'].astype('string').str.strip()
+                                matches = usernames[usernames.str.contains(query, case=False, na=False, regex=False)]
+                                options = sorted(matches.dropna().unique().tolist(), key=str.casefold)
+                                if not options:
+                                    st.info("No se encontraron usuarios con ese criterio de búsqueda.")
+                                else:
+                                    selected_user = st.selectbox(
+                                        "Selecciona un usuario",
+                                        options=options,
+                                        key="actions_user_selection"
+                                    )
+                                    detail = actions_detail[
+                                        usernames.str.casefold().eq(selected_user.casefold()).fillna(False)
+                                    ][['date', 'sku', 'quantity', 'gross_amount', 'net_amount', 'repository']]
+                                    st.dataframe(
+                                        detail.rename(columns={
+                                            'date': 'Fecha',
+                                            'sku': 'Acción',
+                                            'quantity': 'Minutos',
+                                            'gross_amount': 'Gross Amount ($)',
+                                            'net_amount': 'Net Amount ($)',
+                                            'repository': 'Repository',
+                                        }),
+                                        use_container_width=True,
+                                        hide_index=True
+                                    )
+
     # Footer
     st.divider()
     st.caption(f"GitHub Copilot Credits Control v2.0.0 | {datetime.now().strftime('%Y-%m-%d %H:%M')}")

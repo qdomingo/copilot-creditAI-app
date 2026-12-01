@@ -38,10 +38,18 @@ streamlit run src/app.py
 
 1. Sube tu Excel de licencias
 2. Sube el CSV de créditos de GitHub
-3. Opcionalmente, sube el Excel de control de aumento de budget con las columnas `User` y `Credits Available Current Month`.
+3. Opcionalmente, sube el Excel de control de aumento de budget con las columnas `user_login` y `Credits Available Current Month`. También se acepta el formato anterior con `User`.
 4. Pulsa **Procesar Archivos** y explora dashboards y reportes.
 
 El presupuesto del Excel opcional sustituye al calculado por licencia para los usuarios cuyo alias coincida (por ejemplo, `rpedra_indra` coincide con `rpedra`). Los créditos del Excel se convierten a dólares: 100 créditos = $1. Los usuarios sin coincidencia mantienen su presupuesto por licencia. El dashboard muestra **Créditos Base Por Licencias** (sin aumentos) y **Créditos Base Con Aumentos** (presupuesto efectivo).
+
+Para contrastar consumos, el Excel debe incluir también `Credits Used Current Month` (o `Credits Used` en el formato anterior). Se rechazan columnas de usuario duplicadas; para el contraste, también se rechazan columnas de consumo duplicadas entre los formatos antiguo y nuevo.
+
+En la pestaña **GitHub Actions**, sube por separado el CSV de consumo general de GitHub. Se agregan `quantity` (minutos), `gross_amount` y `net_amount` por fecha y SKU para `actions_linux` y `actions_windows`, mostrando cero para el SKU sin consumo en cada fecha presente en el archivo. Los indicadores muestran los minutos y el consumo neto por sistema; los totales aparecen sobre la tabla diaria y permanecen visibles al desplazarse dentro de ella. Los importes bruto y neto se muestran sin conversión adicional. El CSV debe incluir `date`, `sku`, `quantity`, `gross_amount` y `net_amount`; si incluye `unit_type`, los registros de Actions deben estar en `minutes`.
+
+El detalle por usuario requiere la columna `username` y muestra, para cada sistema, los minutos y el consumo neto agregados y ordenados por consumo neto descendente. Cada tabla tiene un filtro independiente por usuario. Las filas sin usuario se agrupan como `(Sin usuario)`.
+
+El buscador de usuarios permite seleccionar un usuario y consultar sus filas originales de `actions_linux` y `actions_windows`, sin agregar, con fecha, minutos, importes y repositorio. Para este detalle el CSV también debe incluir `repository`.
 
 ### 3. Obtener CSV de Créditos
 
