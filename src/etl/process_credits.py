@@ -21,7 +21,7 @@ def _prepare_actions_usage(df: pd.DataFrame):
     dates = dates.dt.normalize()
     skus = ['actions_linux', 'actions_windows']
     normalized_sku = df['sku'].astype(str).str.strip().str.lower()
-    selected_columns = columns + (['username'] if 'username' in df.columns else [])
+    selected_columns = columns + [column for column in ['username', 'repository'] if column in df.columns]
     actions = df.loc[normalized_sku.isin(skus), selected_columns].copy()
     actions['date'] = dates.loc[actions.index]
     actions['sku'] = normalized_sku.loc[actions.index]
@@ -54,13 +54,22 @@ def aggregate_actions_usage(df: pd.DataFrame) -> pd.DataFrame:
 
 def aggregate_actions_usage_by_user(df: pd.DataFrame) -> pd.DataFrame:
     """Agregar minutos y consumo neto por SKU y usuario."""
-    if 'username' not in df.columns:
-        raise ValueError("El CSV de GitHub Actions debe incluir la columna username para el detalle por usuario")
+    return _aggregate_actions_usage_by_column(df, 'username', 'usuario')
+
+
+def aggregate_actions_usage_by_repository(df: pd.DataFrame) -> pd.DataFrame:
+    """Agregar minutos y consumo neto por SKU y repositorio."""
+    return _aggregate_actions_usage_by_column(df, 'repository', 'repositorio')
+
+
+def _aggregate_actions_usage_by_column(df: pd.DataFrame, column: str, label: str) -> pd.DataFrame:
+    if column not in df.columns:
+        raise ValueError(f"El CSV de GitHub Actions debe incluir la columna {column} para el detalle por {label}")
     _, actions = _prepare_actions_usage(df)
-    actions['username'] = actions['username'].astype('string').str.strip().replace('', pd.NA)
-    result = actions.groupby(['sku', 'username'], dropna=False, as_index=False)[['quantity', 'net_amount']].sum()
-    result['username'] = result['username'].fillna('(Sin usuario)')
-    return result.sort_values(['sku', 'net_amount', 'username'], ascending=[True, False, True]).reset_index(drop=True)
+    actions[column] = actions[column].astype('string').str.strip().replace('', pd.NA)
+    result = actions.groupby(['sku', column], dropna=False, as_index=False)[['quantity', 'net_amount']].sum()
+    result[column] = result[column].fillna(f'(Sin {label})')
+    return result.sort_values(['sku', 'net_amount', column], ascending=[True, False, True]).reset_index(drop=True)
 
 
 def extract_alias_from_email(email: str) -> str:

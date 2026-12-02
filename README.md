@@ -51,6 +51,8 @@ El detalle por usuario requiere la columna `username` y muestra, para cada siste
 
 El buscador de usuarios permite seleccionar un usuario y consultar sus filas originales de `actions_linux` y `actions_windows`, sin agregar, con fecha, minutos, importes y repositorio. Para este detalle el CSV también debe incluir `repository`.
 
+Los bloques **Consumo por repositorio** y **Detalle de consumo por repositorio** utilizan `repository`. El primero muestra dos tablas (Linux y Windows) con minutos y consumo neto agregados, ordenados por consumo descendente y con filtros independientes. El segundo permite buscar y seleccionar un repositorio para ver sus filas originales de Linux y Windows, sin agregar, incluyendo el usuario de cada interacción si el CSV contiene `username`. Las filas sin repositorio se incluyen en el agregado como `(Sin repositorio)`.
+
 ### 3. Obtener CSV de Créditos
 
 1. Accede a tu consola empresarial de GitHub

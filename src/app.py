@@ -16,6 +16,7 @@ if str(root_dir) not in sys.path:
 from src.utils.logger import setup_logger
 from src.etl.process_credits import (
     aggregate_actions_usage,
+    aggregate_actions_usage_by_repository,
     aggregate_actions_usage_by_user,
     calculate_creditos_base,
     process_licenses_and_credits,
@@ -1095,6 +1096,79 @@ def main():
                                         use_container_width=True,
                                         hide_index=True
                                     )
+
+                    st.markdown("#### Consumo por repositorio")
+                    try:
+                        df_actions_repositories = aggregate_actions_usage_by_repository(df_actions_raw)
+                    except ValueError as e:
+                        st.warning(f"⚠️ No se puede mostrar el consumo por repositorio: {e}")
+                    else:
+                        st.caption("Ordenado por consumo neto de mayor a menor; los registros sin repositorio se agrupan como «(Sin repositorio)».")
+                        linux_repositories, windows_repositories = st.columns(2)
+                        for column, sku, title in (
+                            (linux_repositories, 'actions_linux', 'Actions Linux'),
+                            (windows_repositories, 'actions_windows', 'Actions Windows'),
+                        ):
+                            with column:
+                                st.markdown(f"##### {title}")
+                                repository_filter = st.text_input(
+                                    f"Filtrar repositorio {title}",
+                                    key=f"actions_repository_filter_{sku}"
+                                ).strip()
+                                repositories = df_actions_repositories[
+                                    df_actions_repositories['sku'] == sku
+                                ][['repository', 'quantity', 'net_amount']].rename(columns={
+                                    'repository': 'Repositorio',
+                                    'quantity': 'Minutos',
+                                    'net_amount': 'Net Amount ($)',
+                                })
+                                if repositories.empty:
+                                    st.info("No hay consumo registrado.")
+                                elif repository_filter:
+                                    repositories = repositories[repositories['Repositorio'].str.contains(
+                                        repository_filter, case=False, na=False, regex=False
+                                    )]
+                                    if repositories.empty:
+                                        st.info("No se encontraron repositorios con ese filtro.")
+                                st.dataframe(repositories, use_container_width=True, hide_index=True)
+
+                        st.markdown("#### Detalle de consumo por repositorio")
+                        query = st.text_input(
+                            "🔍 Buscar repositorio de GitHub Actions",
+                            key="actions_repository_search"
+                        ).strip()
+                        if not query:
+                            st.info("Introduce un repositorio para consultar sus interacciones de Actions Linux y Windows.")
+                        else:
+                            sku = df_actions_raw['sku'].astype(str).str.strip().str.lower()
+                            actions_detail = df_actions_raw[sku.isin(['actions_linux', 'actions_windows'])].copy()
+                            repository_names = actions_detail['repository'].astype('string').str.strip()
+                            matches = repository_names[
+                                repository_names.str.contains(query, case=False, na=False, regex=False)
+                            ]
+                            options = sorted(matches.dropna().unique().tolist(), key=str.casefold)
+                            if not options:
+                                st.info("No se encontraron repositorios con ese criterio de búsqueda.")
+                            else:
+                                selected_repository = st.selectbox(
+                                    "Selecciona un repositorio",
+                                    options=options,
+                                    key="actions_repository_selection"
+                                )
+                                detail = actions_detail[
+                                    repository_names.str.casefold().eq(selected_repository.casefold()).fillna(False)
+                                ][['date', 'sku', 'quantity', 'gross_amount', 'net_amount', 'repository']]
+                                if 'username' in actions_detail.columns:
+                                    detail = detail.assign(username=actions_detail.loc[detail.index, 'username'])
+                                else:
+                                    st.warning("⚠️ El CSV no incluye username; no se puede mostrar el usuario de cada interacción.")
+                                st.dataframe(
+                                    detail.rename(columns={
+                                        **column_names, 'repository': 'Repository', 'username': 'Usuario',
+                                    }),
+                                    use_container_width=True,
+                                    hide_index=True
+                                )
 
     # Footer
     st.divider()
